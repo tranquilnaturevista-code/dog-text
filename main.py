@@ -1,27 +1,42 @@
 """The Funniest Text Your Dog Would Send You — entry program.
 
-Writes one hand-written text message, as typed by a dog to its owner,
-to ``/output/entry.txt`` (or ``$MAKEFUN_OUTPUT_DIR/entry.txt``,
-falling back to ``$OUTPUT_DIR``). The line is fixed: the same text on
-every run, so the entry the judge reads is exactly the line below.
+One job, done carefully: write a single hand-written text message,
+exactly as a dog would type it to its owner, into
+``/output/entry.txt``. When the harness points elsewhere, the
+``MAKEFUN_OUTPUT_DIR`` environment variable wins, then
+``OUTPUT_DIR``, then the plain ``/output`` default. The line itself
+never changes between runs — no randomness, no clock, no network,
+no input files — so the text a judge reads is always the text below,
+byte for byte, however often the program is run.
 
-The joke: the dog has just barked at a neighbour's dog twice its
-size, and its farewell text spends its last words not on the owner
-but on the tennis ball lost under the couch — brave, loyal, and
-with a dog's true priorities. Concrete dog concerns (territory,
-barking, the beloved ball) in a short texting voice, with the turn
-landing in the final clause.
+Why this line works as a joke, beat by beat:
 
-Before writing, the program checks the line against the competition
-gate — UTF-8 text of 1 to 160 characters, not only whitespace, all on
-one line, with no control characters — and exits without writing
-anything if the gate fails.
-After writing it reads the file back and checks the gate again on the
-text actually on disk. The write is atomic (temp file + rename) so a
-crash mid-write can never leave a half-written entry on disk, and the
-file is made world-readable (mode 0644) because the grader reads the
-output as a different user. Deterministic: no randomness, no network,
-no input files — the same line every run, so the judged text is stable.
+1. Setup in plain dog logic. A bigger dog has moved in next door.
+   To a dog that is not gossip, it is a border incident, and the
+   correct response is to announce yourself at full volume.
+2. Character in three words. "i barked anyway" is the whole dog:
+   outmatched, fully aware of it, and constitutionally unable to
+   let size settle the question. Bravery and poor judgement are
+   the same trait at dog scale.
+3. The turn. A farewell text should spend its last words on the
+   owner. This one spends them on the tennis ball lost under the
+   couch — the one true love, addressed as "her", mourned like a
+   person. The owner is merely the messenger.
+4. Voice. Lowercase, short sentences, no punctuation drama: it
+   reads like a text thumbed out in a hurry, which is exactly the
+   register the premise promises.
+
+Safety rails, because a funny line that fails the gate scores
+nothing: before writing, the line is checked against the
+competition gate (1 to 160 characters, not only whitespace, a
+single line, no control characters) and the program exits without
+writing if anything is off. The write itself is atomic — a temp
+file in the same folder, renamed over the target — so a crash can
+never leave a half-written entry behind. The file is made
+world-readable (mode 0644) because the grader may read it as a
+different user. Finally the program reads the file back and runs
+the gate again on what is actually on disk, comparing it against
+the intended line, so a silent short write cannot slip through.
 """
 
 import os
@@ -39,9 +54,21 @@ GATE_MAX = 160
 
 
 def gate_problems(text):
-    """List every way `text` breaks the gate; empty list means it passes."""
+    """List every way `text` breaks the gate; empty list means it passes.
+
+    Each rule is checked independently and every failure is reported,
+    rather than stopping at the first one, so a single run tells the
+    whole story. Length is counted in Unicode code points, which is
+    how the 160-character cap is defined; a multi-byte character in
+    the line therefore still counts once, as a reader would count it.
+    Newlines get their own message instead of being lumped in with
+    the other control characters, because "must be a single line" is
+    the actionable version of that failure.
+    """
     problems = []
     if not text.strip():
+        # Covers both the empty string and a line of pure spaces,
+        # which would otherwise sneak past the length check.
         problems.append("entry is blank or only whitespace")
     if not GATE_MIN <= len(text) <= GATE_MAX:
         problems.append(
@@ -49,11 +76,17 @@ def gate_problems(text):
             % (len(text), GATE_MIN, GATE_MAX)
         )
     if "\n" in text or "\r" in text:
+        # A trailing newline would also break byte-exactness against
+        # ENTRY on the read-back check, but naming the real rule
+        # here makes the failure self-explaining.
         problems.append("entry must be a single line")
     bad_controls = sorted(
         {c for c in text if (ord(c) < 0x20 or ord(c) == 0x7F) and c not in "\n\r"}
     )
     if bad_controls:
+        # Report code points, not the raw characters: printing a
+        # control character into a log helps nobody and can garble
+        # the terminal that reads it.
         problems.append(
             "entry contains control characters: %s"
             % ", ".join("U+%04X" % ord(c) for c in bad_controls)
@@ -89,15 +122,24 @@ def atomic_write_text(path, text):
 
 
 def main():
+    # Fail before touching the filesystem: if the line ever stops
+    # passing the gate (an edit that runs long, say), the previous
+    # good entry on disk stays untouched instead of being replaced
+    # by an invalid one.
     problems = gate_problems(ENTRY)
     if problems:
         for problem in problems:
             print("gate failed: %s" % problem, file=sys.stderr)
         return 1
     out_dir = resolve_output_dir()
+    # The harness normally provides the folder, but creating it when
+    # missing costs nothing and makes local runs behave identically.
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, "entry.txt")
     atomic_write_text(path, ENTRY)
+    # Read back what is really on disk. This catches short writes,
+    # encoding surprises, and anything else that would make the
+    # judged text differ from the intended line.
     with open(path, encoding="utf-8") as f:
         written = f.read()
     problems = gate_problems(written)
